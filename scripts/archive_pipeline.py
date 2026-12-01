@@ -42,7 +42,7 @@ def convert(src,dst,recipe):
             assert np.array_equal(a.read(window=w),b.read(window=w),equal_nan=True)
             assert np.array_equal(a.read_masks(window=w),b.read_masks(window=w))
 def inventory(root):
-    files=sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower()==".tif" and p.relative_to(root).parts[0] in ("2018","2022"))
+    files=sorted(p for p in root.rglob("*") if p.is_file() and not p.name.startswith(".") and p.suffix.lower()==".tif" and p.relative_to(root).parts[0] in ("2018","2022"))
     if not files:raise RuntimeError("No TIFFs found under 2018 or 2022")
     return files
 def key(root,p):return "ssa_samples_v2/"+p.relative_to(root).as_posix()
@@ -103,8 +103,15 @@ def upload(args,files,work):
         p=bykey[name]
         if name not in accepted:
             md=b.metadata or {}
-            if not b.md5_hash or md.get("cog_md5")!=b.md5_hash or md.get("source_sha256")!=digest(p,"sha256").hexdigest():
+            if not b.md5_hash or md.get("cog_md5")!=b.md5_hash or not md.get("source_sha256"):
                 raise RuntimeError("Unverified existing object: "+name)
+            stat=p.stat()
+            quick_match=(md.get("source_size")==str(stat.st_size) and md.get("source_mtime_ns")==str(stat.st_mtime_ns))
+            # The source drive is read-only. Avoid rehashing hundreds of GB on every restart.
+            # Older uploads or changed source metadata require a fresh SHA-256 comparison.
+            if args.verify_existing_source or not quick_match:
+                if md["source_sha256"]!=digest(p,"sha256").hexdigest():
+                    raise RuntimeError("Existing source changed: "+name)
         records.append(record(p,name,b))
     # Save private catalogue with generation precondition; no silent concurrent overwrite.
     old=remote.get(CATALOG)
@@ -129,7 +136,8 @@ def upload(args,files,work):
                 print("Upload byte allowance reached; stopping before upload.");break
             md5=base64.b64encode(digest(dst,"md5").digest()).decode()
             blob=bucket.blob(name)
-            blob.metadata={"source_sha256":digest(p,"sha256").hexdigest(),"cog_md5":md5,"recipe":args.recipe}
+            stat=p.stat()
+            blob.metadata={"source_sha256":digest(p,"sha256").hexdigest(),"source_size":str(stat.st_size),"source_mtime_ns":str(stat.st_mtime_ns),"cog_md5":md5,"recipe":args.recipe}
             blob.upload_from_filename(str(dst),content_type="image/tiff",if_generation_match=0,checksum="md5",timeout=120)
             blob.reload()
             if blob.md5_hash!=md5 or int(blob.size)!=size:raise RuntimeError("Cloud integrity check failed: "+name)
@@ -150,6 +158,7 @@ def main():
     parser.add_argument("--max-upload-gib",type=float,default=10)
     parser.add_argument("--max-total-gib",type=float,default=500)
     parser.add_argument("--accept-existing-pilot",action="store_true")
+    parser.add_argument("--verify-existing-source",action="store_true",help="Rehash all previously uploaded non-pilot source files, instead of checking size and mtime")
     args=parser.parse_args()
     args.root=args.root.resolve();args.work=args.work.resolve()
     if args.work==args.root or args.root in args.work.parents:raise ValueError("Scratch must be outside source")
