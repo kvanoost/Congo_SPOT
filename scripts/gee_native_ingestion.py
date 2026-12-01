@@ -17,15 +17,28 @@ def main():
     ap.add_argument("--parallel",type=int,default=5)
     ap.add_argument("--execute",action="store_true")
     ap.add_argument("--state",type=Path,default=Path.home()/".congo_spot_ingestion_us.sqlite")
+    ap.add_argument("--reference-priority",action="store_true",help="Only the 12 reference-overlap footprints, in ranked order")
     a=ap.parse_args()
     assert 0<a.target_gb<=100 and 0<a.stage_gb<=5 and 1<=a.parallel<=5
     files=sorted(p for p in a.root.rglob("*.tif") if not p.name.startswith(".") and p.relative_to(a.root).parts[0] in ("2018","2022"))
     if not files:raise RuntimeError("No originals found")
+    # Exact EPSG and signed indices verified against supplied GPKG geometries.
+    priority=[(32735,29,-50),(32735,37,-42),(32733,37,-58),(32735,41,-50),(32735,29,-38),(32635,-35,10),(32733,25,-62),(32734,-3,-6),(32735,-19,-54),(32634,-47,78),(32735,33,-46),(32735,41,-30)]
+    if a.reference_priority:
+        selected={k:[] for k in priority}
+        for p in files:
+            m=re.fullmatch(r"ssa_samples_v2_tile_(32[67]\d{2})_(-?\d+)_(-?\d+)_(\d{8})",p.stem)
+            if m:
+                k=tuple(map(int,m.groups()[:3]))
+                if k in selected:selected[k].append(p)
+        files=[p for k in priority for p in selected[k]]
+        for k in priority:print("Priority",k,"acquisitions:",len(selected[k]),flush=True)
+        if not files:raise RuntimeError("No matching original TIFFs")
     # Interleave year/UTM groups for coverage; deterministic plan across restarts.
     groups={}
     for p in files:groups.setdefault(p.relative_to(a.root).parts[:2],[]).append(p)
     from collections import deque
-    groups={k:deque(v) for k,v in sorted(groups.items())}
+    groups={k:deque(v) for k,v in sorted(groups.items())} if not a.reference_priority else {"priority":deque(files)}
     plan=[];total=0
     while any(groups.values()):
         for q in groups.values():
@@ -38,6 +51,8 @@ def main():
             plan.append((p,rel,COLL+"/"+ident,size));total+=size
         if total>=a.target_gb*1e9:break
     print(f"Plan: {len(plan)} tiles, {total/1e9:.3f} GB originals. No Mac copies.")
+    if a.reference_priority:
+        for p,rel,asset,size in plan:print(rel,round(size/1e6,2),"MB")
     if not a.execute:return
     creds,_=google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
     ee.Initialize(credentials=creds.with_quota_project(P),project=P)
