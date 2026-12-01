@@ -52,7 +52,19 @@ def main():
     def get(path):
         try:return ee.data.getAsset(path)
         except ee.EEException as ex:
-            if "not found" in str(ex).lower() and "permission" not in str(ex).lower():return None
+            msg=str(ex).lower()
+            # EE returns an ambiguous 404 for absent or inaccessible assets.
+            # Only proceed to create when the exact parent listing confirms absence.
+            if ("not found" in msg or "does not exist" in msg) and "permission" not in msg:
+                parent=path.rsplit("/",1)[0]
+                params={"parent":parent,"pageSize":1000}
+                while True:
+                    page=ee.data.listAssets(params)
+                    if any((x.get("name") or x.get("id"))==path for x in page.get("assets",[])):
+                        raise RuntimeError("Asset exists but cannot be read: "+path) from ex
+                    token=page.get("nextPageToken")
+                    if not token:return None
+                    params["pageToken"]=token
             raise
     if get(COLL) is None:ee.data.createAsset({"type":"IMAGE_COLLECTION"},COLL)
     else:assert get(COLL)["type"]=="IMAGE_COLLECTION"
