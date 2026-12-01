@@ -8,7 +8,7 @@ from google.cloud import storage
 from google.api_core.exceptions import NotFound
 
 P="tropsedslu"; ROOT=f"projects/{P}/assets"; COLL=ROOT+"/SPOT"
-BUCKET="uclouvain-congo-imagery"; PREFIX="staging/spot_native_v1/"
+BUCKET="uclouvain-congo-spot-stage-us"; PREFIX="staging/spot_native_v1/"
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--root",type=Path,default=Path("/Volumes/LaCie/From_Patrick/ssa_samples_v2"))
@@ -16,7 +16,7 @@ def main():
     ap.add_argument("--stage-gb",type=float,default=5)
     ap.add_argument("--parallel",type=int,default=5)
     ap.add_argument("--execute",action="store_true")
-    ap.add_argument("--state",type=Path,default=Path.home()/".congo_spot_ingestion.sqlite")
+    ap.add_argument("--state",type=Path,default=Path.home()/".congo_spot_ingestion_us.sqlite")
     a=ap.parse_args()
     assert 0<a.target_gb<=100 and 0<a.stage_gb<=5 and 1<=a.parallel<=5
     files=sorted(p for p in a.root.rglob("*.tif") if not p.name.startswith(".") and p.relative_to(a.root).parts[0] in ("2018","2022"))
@@ -40,16 +40,22 @@ def main():
     print(f"Plan: {len(plan)} tiles, {total/1e9:.3f} GB originals. No Mac copies.")
     if not a.execute:return
     creds,_=google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
-    ee.Initialize(credentials=creds,project=P)
+    ee.Initialize(credentials=creds.with_quota_project(P),project=P)
     client=storage.Client(project="congo-imagery-archive",credentials=creds)
     bucket=client.bucket(BUCKET);bucket.reload()
+    assert bucket.location.lower()=="us-central1" and bucket.storage_class=="STANDARD"
     assert bucket.iam_configuration.public_access_prevention=="enforced"
+    assert bucket.iam_configuration.uniform_bucket_level_access_enabled
+    assert not bucket.versioning_enabled and not bucket.retention_period
+    assert not bucket.soft_delete_policy.retention_duration_seconds
+    print("Private US staging bucket verified",flush=True)
     def get(path):
         try:return ee.data.getAsset(path)
         except ee.EEException as ex:
             if "not found" in str(ex).lower() and "permission" not in str(ex).lower():return None
             raise
     if get(COLL) is None:ee.data.createAsset({"type":"IMAGE_COLLECTION"},COLL)
+    else:assert get(COLL)["type"]=="IMAGE_COLLECTION"
     db=sqlite3.connect(a.state)
     db.execute("create table if not exists jobs (asset text primary key, source text, generation integer, operation text, status text)")
     db.commit()
@@ -89,7 +95,7 @@ def main():
         try:b.delete(if_generation_match=gen)
         except NotFound:pass
         save(asset,rel,gen,op,"verified")
-        print("Verified",rel,"EE bytes",info.get("sizeBytes"),flush=True)
+        print("Verified",rel,"EE bytes",info.get("sizeBytes"),"free GiB",round(quota()/2**30,2),flush=True)
     pending={}
     # Resume recorded operations; unknown submission outcome stops, not resubmits.
     for asset,rel,gen,op,status in db.execute("select * from jobs where status!='verified'").fetchall():
@@ -105,14 +111,16 @@ def main():
     for p,rel,asset,size in plan:
         drain()
         old=db.execute("select status from jobs where asset=?",(asset,)).fetchone()
-        if old:continue
+        if old:
+            if old[0]=="verified" and get(asset) is None:raise RuntimeError("Previously verified asset missing: "+asset)
+            continue
         if get(asset) is not None:raise RuntimeError("Existing untracked asset: "+asset)
         while len(pending)>=(1 if not db.execute("select 1 from jobs where status='verified'").fetchone() else a.parallel):
             time.sleep(20);drain()
         # Guard with substantial free reserve and conservative per-batch allowance.
         if quota()<25*2**30+4*sum(x[0].stat().st_size for x in pending.values())+4*size:
             print("Stopping before quota reserve is breached.");break
-        stage=sum(int(b.size or 0) for b in client.list_blobs(BUCKET,prefix=PREFIX))
+        stage=sum(int(b.size or 0) for b in client.list_blobs(BUCKET))
         if stage+size>a.stage_gb*1e9:raise RuntimeError("Staging allowance reached; inspect retained objects")
         with rasterio.open(p) as src:
             assert src.count==3 and src.dtypes==("uint8",)*3 and min(src.shape)>=16
@@ -132,7 +140,7 @@ def main():
           "startTime":date.strftime("%Y-%m-%dT00:00:00Z"),
           "properties":{"source_path":rel,"source_md5":md5,"reference_year":int(rel.split("/")[0]),"band_identity":"provisional_RGB"}}
         save(asset,rel,gen,"","submitting")
-        result=ee.data.startIngestion(None,manifest,allow_overwrite=False)
+        result=ee.data.startIngestion(ee.data.newTaskId()[0],manifest,allow_overwrite=False)
         op=result.get("name")
         if not op:raise RuntimeError("Missing operation name: "+str(result))
         save(asset,rel,gen,op,"active");pending[asset]=(p,rel,gen,op)
