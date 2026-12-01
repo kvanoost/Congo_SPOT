@@ -22,17 +22,22 @@ def main():
     assert 0<a.target_gb<=100 and 0<a.stage_gb<=5 and 1<=a.parallel<=5
     files=sorted(p for p in a.root.rglob("*.tif") if not p.name.startswith(".") and p.relative_to(a.root).parts[0] in ("2018","2022"))
     if not files:raise RuntimeError("No originals found")
-    # Exact EPSG and signed indices verified against supplied GPKG geometries.
-    priority=[(32735,29,-50),(32735,37,-42),(32733,37,-58),(32735,41,-50),(32735,29,-38),(32635,-35,10),(32733,25,-62),(32734,-3,-6),(32735,-19,-54),(32634,-47,78),(32735,33,-46),(32735,41,-30)]
+    # Match zone and signed indices in BOTH UTM hemispheres. Patrick's
+    # tiles may use a northern UTM CRS even south of the equator.
+    priority=[(35,29,-50),(35,37,-42),(33,37,-58),(35,41,-50),(35,29,-38),(35,-35,10),(33,25,-62),(34,-3,-6),(35,-19,-54),(34,-47,78),(35,33,-46),(35,41,-30)]
     if a.reference_priority:
         selected={k:[] for k in priority}
         for p in files:
             m=re.fullmatch(r"ssa_samples_v2_tile_(32[67]\d{2})_(-?\d+)_(-?\d+)_(\d{8})",p.stem)
             if m:
-                k=tuple(map(int,m.groups()[:3]))
+                epsg,ti,tj=map(int,m.groups()[:3])
+                k=(epsg%100,ti,tj)
                 if k in selected:selected[k].append(p)
         files=[p for k in priority for p in selected[k]]
-        for k in priority:print("Priority",k,"acquisitions:",len(selected[k]),flush=True)
+        for k in priority:
+            print("Priority zone/ti/tj",k,"acquisitions:",len(selected[k]),flush=True)
+            for p in selected[k]:
+                print("  ",p.relative_to(a.root).as_posix(),flush=True)
         if not files:raise RuntimeError("No matching original TIFFs")
     # Interleave year/UTM groups for coverage; deterministic plan across restarts.
     groups={}
