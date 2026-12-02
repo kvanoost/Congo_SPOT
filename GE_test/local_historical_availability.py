@@ -21,6 +21,7 @@ p.add_argument('--min-gap-days',type=int,default=30,help='Preferred separation; 
 p.add_argument('--min-reference-points',type=int,default=10)
 p.add_argument('--max-dates',type=int,default=8)
 p.add_argument('--existing-dates',nargs='*',default=None,help='Already processed acquisitions; defaults to four known dates for G2001 only')
+p.add_argument('--all-reference-dates',action='store_true',help='Retain all eligible reference-matched acquisitions, without date cap or minimum separation')
 a=p.parse_args()
 if not 0<=a.min_coverage<1 or min(a.min_gap_days,a.min_reference_points,a.max_dates)<0:
     p.error('Invalid selection limits')
@@ -112,7 +113,7 @@ if a.reference:
     ref=pd.read_csv(REF,dtype={'unit_id':str,'point_id':str})
     ref['month']=pd.to_datetime(dict(year=ref.target_year,month=ref.target_month,day=1)).dt.to_period('M').astype(str)
     ref['crop']=ref.land_cover_main5.eq('cropland')
-    tr=ref[ref.label_source.astype(str).str.lower().eq('trajectory')].copy()
+    tr=ref[ref.label_source.astype(str).str.lower().eq('trajectory') & ref.target_year.between(2017,2025)].copy()
     counts=tr[tr.target_year.between(2017,2025)].groupby('unit_id').month.nunique()
     tr=tr[tr.unit_id.isin(counts[counts>=2].index)]
     tm=tr.groupby(['unit_id','month']).agg(crop=('crop','first'),nclass=('crop','nunique'),longitude=('longitude','first'),latitude=('latitude','first')).reset_index()
@@ -142,7 +143,7 @@ if a.reference:
         state_by[(r.provider,r.date)]=set(zip(a.point_id,a.month))
         rank.append(dict(provider=r.provider,date=r.date,coverage=r.coverage,state_points=a.point_id.nunique(),
             crop_points=a[a.crop].point_id.nunique(),noncrop_points=a[~a.crop].point_id.nunique(),
-            trajectory_units=b.unit_id.nunique(),new_endpoints=len(k-anchors),
+            snapshot_points=a[a.label_source.astype(str).str.lower().eq('snapshot')].point_id.nunique(),trajectory_units=b.unit_id.nunique(),new_endpoints=len(k-anchors),
             new_reference_events=len(covered_events(anchors|k)-covered_events(anchors))))
     ranking=pd.DataFrame(rank).sort_values(['new_reference_events','new_endpoints','state_points','coverage'],ascending=False)
     display(ranking);ranking.to_csv(OUT/'ranked_dates.csv',index=False)
@@ -159,13 +160,13 @@ if a.reference:
         sk=state_by[(r.provider,r.date)]
         gap=min((abs((date.fromisoformat(r.date)-date.fromisoformat(d)).days) for d in seen),default=100000)
         return (len(covered_events(keys|k)-covered_events(keys)),gap,len(k-keys),len(sk-state_keys))
-    for _ in range(cfg.max_dates):
+    for _ in range(len(eligible) if cfg.all_reference_dates else cfg.max_dates):
         options=[]
         for r in eligible.itertuples():
             if r.date in seen: continue
             ev,gap,ep,sp=metrics(r)
-            if gap<cfg.min_gap_days and ev==0: continue
-            if ev+ep+sp==0: continue
+            if not cfg.all_reference_dates and gap<cfg.min_gap_days and ev==0: continue
+            if not cfg.all_reference_dates and ev+ep+sp==0: continue
             options.append(((ev,int(gap>=cfg.min_gap_days),ep,sp,r.coverage,r.date,r.provider),r))
         if not options: break
         _,best=max(options,key=lambda x:x[0])
@@ -181,7 +182,7 @@ if a.reference:
     print('New distinct point-months:',len(state_keys-state_anchors),'new trajectory endpoints:',len(keys-anchors))
     (OUT/'proposed_plan.json').write_text(json.dumps(plan,indent=2))
     pd.DataFrame(plan,columns=['provider','date','coverage','state_points','trajectory_units','marginal_reference_events','marginal_endpoints','marginal_point_months','nearest_existing_or_selected_days','close_date_exception']).to_csv(OUT/'selected_dates.csv',index=False)
-    (OUT/'selection_settings.json').write_text(json.dumps(dict(min_coverage=cfg.min_coverage,min_gap_days=cfg.min_gap_days,min_reference_points=cfg.min_reference_points,max_dates=cfg.max_dates,existing_dates=EXISTING,anchor_coverage='nominal_full_not_verified',method='greedy_marginal'),indent=2))
+    (OUT/'selection_settings.json').write_text(json.dumps(dict(min_coverage=cfg.min_coverage,min_gap_days=cfg.min_gap_days,min_reference_points=cfg.min_reference_points,max_dates=cfg.max_dates,existing_dates=EXISTING,anchor_coverage='nominal_full_not_verified',method='all_reference_dates' if cfg.all_reference_dates else 'greedy_marginal'),indent=2))
 
 print('Results:',OUT)
 print('Metadata only; no imagery downloads.')
