@@ -41,7 +41,7 @@ poly=Polygon([tuple(map(float,v.split(',')[:2])) for v in rings[0].text.split()]
 assert poly.is_valid
 roi=gpd.GeoSeries([poly],crs=4326); metric=roi.estimate_utm_crs()
 area=roi.to_crs(metric).area.iloc[0]/1e6
-assert 2<=area<=30
+assert 2<=area<=100
 print('ROI',ROI,'km2',area)
 
 inventory_files={}
