@@ -47,13 +47,16 @@ for provider in providers:
         continue
     tmp=f.with_suffix('.partial.geojson')
     tmp.unlink(missing_ok=True)
-    args=CMD+['availability','--provider',provider,'--region-file',str(ROI),'--zoom',str(ZOOM),'--parallel','3','--output',str(tmp)]
+    args=CMD+['availability','--provider',provider,'--region-file',str(ROI),'--zoom',str(ZOOM),'--parallel','3','--output',str(tmp),'-q']
     started=time.monotonic()
     res=subprocess.run(args,capture_output=True,text=True,timeout=1800)
     log=res.stdout+'\n'+res.stderr
     (OUT/f'{provider}_z{ZOOM}_availability.log').write_text(log,encoding='utf-8')
     print(provider,'seconds',round(time.monotonic()-started,1),'return code',res.returncode)
-    if res.returncode!=0 or not tmp.exists() or 'An error occurred:' in log:
+    console_only = ('Saving availability data to GeoJSON Done!' in log and 'System.IO.IOException: The handle is invalid.' in log and 'OptionChooser' in log)
+    if console_only and tmp.exists():
+        print('GeoJSON saved before Windows console-menu error; validating output.')
+    if res.returncode!=0 or not tmp.exists() or ('An error occurred:' in log and not console_only):
         print(log[-2000:]);continue
     raw=json.loads(tmp.read_text(encoding='utf-8-sig'))
     assert raw.get('type')=='FeatureCollection'
