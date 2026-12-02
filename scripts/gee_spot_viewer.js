@@ -6,6 +6,9 @@
 var collection = ee.ImageCollection('projects/tropsedslu/assets/SPOT');
 var bands = ['R','G','B'];
 var modes = {
+  'Natural-like (visible mixtures)': {bands:bands,min:15,max:190,gamma:1.15},
+  'Natural-like (vegetation tint)': {bands:bands,min:15,max:190,gamma:1.15},
+  'Visible grayscale': {bands:['R'],min:15,max:190},
   'Original SPOT composite': {bands:bands,min:0,max:255},
   'Contrast enhanced composite': {bands:bands,min:15,max:210,gamma:1.15},
   'Band 1: red + green': {bands:['R'],min:0,max:255},
@@ -17,10 +20,10 @@ map.setOptions('SATELLITE');
 map.setCenter(23,0,5);
 var panel = ui.Panel({style:{width:'350px',padding:'8px'}});
 panel.add(ui.Label('Congo SPOT | 1.5 m', {fontSize:'22px',fontWeight:'bold'}));
-panel.add(ui.Label('NIR-enhanced display composite, not true RGB. Magenta water is expected. Original assets unchanged.'));
+panel.add(ui.Label('NIR-enhanced display composite, not true RGB. Natural-like modes are approximate display transforms, not recovered RGB. Original assets unchanged.'));
 panel.add(ui.Label('Stored channels: R = normalized red + green; G = normalized NIR + red; B = normalized blue + green (each averaged).'));
 var year=ui.Select({items:['All','2018','2022'],value:'All',onChange:refresh});
-var mode=ui.Select({items:Object.keys(modes),value:'Original SPOT composite',onChange:refresh});
+var mode=ui.Select({items:Object.keys(modes),value:'Natural-like (vegetation tint)',onChange:refresh});
 var imageSelect=ui.Select({placeholder:'Click an image footprint on the map',onChange:showImage});
 var info=ui.Label('Click inside a footprint to list acquisitions.');
 var status=ui.Label('');
@@ -37,9 +40,25 @@ function footprints(c){
     var im=ee.Image(x);return ee.Feature(im.geometry(),{id:im.get('system:index')});
   })).style({color:'ffff00',fillColor:'00000000',width:1});
 }
+// A display-only heuristic: visible mixtures supply red/blue and a neutral
+// green baseline. A bounded positive NIR-related excess adds vegetation tint.
+// No claim of recovered spectral RGB; parameters are adjustable.
+function displayImage(im, name){
+  var a=im.select('R').toFloat(), n=im.select('G').toFloat(), b=im.select('B').toFloat();
+  var base=a.add(b).multiply(0.5);
+  var green=base;
+  if(name==='Natural-like (vegetation tint)'){
+    green=base.add(n.subtract(base).max(0).min(60).multiply(0.55));
+  }
+  if(name.indexOf('Natural-like')===0){
+    return ee.Image.cat([a,green,b]).rename(bands).clamp(0,255);
+  }
+  if(name==='Visible grayscale')return base.rename('R');
+  return im;
+}
 function refresh(){
   map.layers().reset([ui.Map.Layer(footprints(filtered()),{},'SPOT footprints')]);
-  if(selected) map.layers().add(ui.Map.Layer(selected,modes[mode.getValue()],'Selected SPOT'));
+  if(selected) map.layers().add(ui.Map.Layer(displayImage(selected,mode.getValue()),modes[mode.getValue()],'Selected SPOT'));
 }
 function showImage(id){
   if(!id)return;
