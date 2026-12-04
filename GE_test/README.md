@@ -6,3 +6,7 @@ Branch historical_v2. Existing archive and old notebooks remain unchanged. V2 de
 - NB02 planned: frozen S2/HLS RG correction, hybrid, TTA fallback; reuse evaluation support.
 - NB03 planned: production after transfer assessment.
 Legacy experiments are retained, not rerun. No deletion until reproducibility established. First implementation reuses NB04 code for parity; utility extraction and corrected inference integration follow baseline verification.
+
+## Future research: TIF (not part of current baseline)
+- https://github.com/GERSL/TIF — Time-series-based Image Fusion; Remote Sensing of Environment 331 (2025), 115035, https://www.sciencedirect.com/science/article/pii/S0034425725004390 .
+- Candidate for 10 m Landsat/Sentinel-2 fusion, vegetation-cycle context for uncertain annotations, VHR radiometric reference, and future 10 m PanAfrica predictors. Test on existing benchmark sites with withheld real S2 acquisitions and abrupt-change preservation; fused values are not independent reference truth. MATLAB implementation with Mapping and Statistics/Machine Learning toolboxes. Do not change frozen V2 baseline or add dependency before evaluation.
